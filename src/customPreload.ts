@@ -281,7 +281,7 @@ window.addEventListener('DOMContentLoaded', () => {
       #agy-modal-overlay details{border:1px solid #303036;border-radius:8px;margin:12px 0;padding:12px}#agy-modal-overlay summary{cursor:pointer;margin-bottom:10px;font-weight:500}
       .agy-fleet{margin:18px 0;border:1px solid #303036;border-radius:10px;padding:14px;min-width:0}.agy-fleet-table{width:100%;border-collapse:separate;border-spacing:0 12px;text-align:left;table-layout:fixed}.agy-fleet-table td{padding:0}.agy-fleet-card{background:#202024;border:1px solid #3f3f46;border-radius:10px;padding:16px;min-width:0}.agy-fleet-card-header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.agy-fleet-card-header .agy-actions{margin:0}.agy-fleet-label{font-size:14px;font-weight:600;overflow-wrap:anywhere}.agy-fleet-pools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;margin-top:14px}.agy-fleet-pool{border:1px solid #303036;border-radius:8px;padding:12px;background:#18181b;min-width:0}.agy-fleet-pool .agy-actions{margin-bottom:0}.agy-fleet-account-state{margin-top:5px}.agy-pool-badge{display:inline-block;padding:2px 6px;border-radius:5px;background:#27272c;color:#a1a1aa;font-size:11px}.agy-pool-preferred,.agy-plan-pro{color:#86efac}.agy-pool-disabled{color:#fca5a5}.agy-fleet-quotas{display:grid;gap:10px;margin:12px 0}.agy-quota-group{display:grid;gap:8px}.agy-quota-group-title{font-size:11px;font-weight:600;color:#d4d4d8}.agy-quota-bucket{min-width:0}.agy-quota-heading{display:flex;justify-content:space-between;gap:8px;font-size:12px;flex-wrap:wrap}.agy-quota-bucket progress{display:block;width:100%;height:7px;margin:5px 0;accent-color:#86efac}.agy-quota-bucket[data-exhausted="true"] progress{accent-color:#f87171}.agy-quota-bucket[data-exhausted="true"] .agy-quota-value{color:#fca5a5}.agy-quota-reset{font-size:11px;color:#a1a1aa}.agy-fleet-fallback{display:flex;align-items:center;gap:8px;font-size:12px}.agy-fleet-fallback input{width:auto!important;accent-color:#86efac}.agy-fleet-details[hidden]{display:none}
       #agy-fleet-target-pool{font:inherit;color:#fafafa;background:#25252a;border:1px solid #414149;border-radius:6px;padding:6px;max-width:240px}#agy-fleet-target-pool option{background:#25252a;color:#fafafa}
-      .agy-model-search-box{padding:6px 8px}.agy-model-search-input{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:transparent;border:1px solid #52525b;border-radius:5px;padding:6px}.agy-model-no-results{padding:8px;color:#a1a1aa;font-size:12px}
+      .agy-model-search-box{padding:6px 8px;pointer-events:auto;position:relative;z-index:1}.agy-model-search-input{box-sizing:border-box;width:100%;font:inherit;color:#fafafa;background:#1f1f23;border:1px solid #52525b;border-radius:5px;padding:6px;opacity:1;pointer-events:auto}.agy-model-search-input:focus{outline:none;border-color:#a78bfa}.agy-model-no-results{padding:8px;color:#a1a1aa;font-size:12px}
       @media(max-width:600px){.agy-grid{grid-template-columns:1fr}#agy-modal-card{padding:16px}.agy-row .agy-actions{width:100%}}
     `;
     document.head.append(style);
@@ -2419,12 +2419,25 @@ window.addEventListener('DOMContentLoaded', () => {
     empty.hidden = true;
     box.append(input);
     const header = Array.from(menu.querySelectorAll<HTMLElement>('*')).find((node) => !node.children.length && node.textContent?.trim() === 'Model');
-    (header || menu).insertAdjacentElement(header ? 'afterend' : 'afterbegin', box);
+    let headerAnchor: HTMLElement | null = header || null;
+    while (headerAnchor && headerAnchor.parentElement && headerAnchor.parentElement !== menu) {
+      headerAnchor = headerAnchor.parentElement;
+    }
+    if (headerAnchor && headerAnchor.parentElement === menu) {
+      headerAnchor.insertAdjacentElement('afterend', box);
+    } else {
+      menu.insertAdjacentElement('afterbegin', box);
+    }
     box.after(empty);
     const displays = new Map<HTMLElement, { value: string; priority: string }>();
     const items = () => Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"], [role="option"], button'))
-      .filter((node) => !node.parentElement?.closest('[role="menuitem"], [role="menuitemradio"], [role="option"]') &&
-        !node.closest('.agy-model-search-box') && !/^View\s+Usage/i.test(node.textContent?.trim() || ''));
+      .filter((node) => {
+        const ownerMenu = node.closest('[role="menu"], [role="listbox"], [data-radix-menu-sub-content], [data-radix-dropdown-menu-sub-content]');
+        if (ownerMenu && ownerMenu !== menu) return false;
+        return !node.parentElement?.closest('[role="menuitem"], [role="menuitemradio"], [role="option"]') &&
+          !node.closest('.agy-model-search-box, .agy-model-no-results') &&
+          !/^View\s+Usage/i.test(node.textContent?.trim() || '');
+      });
     const restore = (node: HTMLElement) => {
       const old = displays.get(node);
       if (!old) return;
@@ -2446,7 +2459,16 @@ window.addEventListener('DOMContentLoaded', () => {
       const hidden = !query || matches > 0;
       if (empty.hidden !== hidden) empty.hidden = hidden;
     };
-    for (const event of ['pointerdown', 'mousedown', 'click']) box.addEventListener(event, (e) => e.stopPropagation());
+    for (const event of ['pointerdown', 'mousedown', 'mouseup', 'click', 'pointermove', 'pointerover', 'pointerenter', 'focusin', 'keyup', 'keypress']) {
+      box.addEventListener(event, (e) => {
+        e.stopPropagation();
+        if (event === 'pointerdown' || event === 'mousedown') {
+          input.disabled = false;
+          input.readOnly = false;
+          input.focus();
+        }
+      });
+    }
     input.addEventListener('input', update);
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !input.value) return;

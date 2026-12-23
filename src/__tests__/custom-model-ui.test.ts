@@ -1562,4 +1562,117 @@ describe('Google fleet and native picker search', () => {
     f.document.body.append(submenu); await new Promise(done=>setTimeout(done,250));
     expect(submenu.querySelector('.agy-model-search-input')).toBeNull();
   });
+  it('keeps picker search interactive, explicitly styled, and insulated from Radix focus-stealing events', async () => {
+    const f = await fixture();
+    const menu = f.document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-state', 'open');
+    menu.innerHTML =
+      '<div class="muted-header" style="opacity:0.4;pointer-events:none;color:#666"><span>Model</span></div>' +
+      '<button role="menuitem" data-model="neon">Gemini 4 Neon</button>' +
+      '<button role="menuitem" data-model="claude">Claude Sonnet</button>' +
+      '<button role="menuitem">View Usage</button>';
+    f.document.body.append(menu);
+    await vi.waitFor(() => expect(menu.querySelector('.agy-model-search-input')).toBeTruthy());
+
+    const box = menu.querySelector<HTMLElement>('.agy-model-search-box')!;
+    const input = menu.querySelector<HTMLInputElement>('.agy-model-search-input')!;
+    expect(box.parentElement).toBe(menu);
+    expect(box.closest('.muted-header')).toBeNull();
+    expect(input.disabled).toBe(false);
+    expect(input.readOnly).toBe(false);
+
+    const css = f.document.getElementById('agy-manager-style')?.textContent || '';
+    expect(css).toMatch(/\.agy-model-search-box\{[^}]*pointer-events:\s*auto/);
+    expect(css).toMatch(/\.agy-model-search-input\{[^}]*color:\s*(?!inherit)[^;}\s]+/);
+    expect(css).toMatch(/\.agy-model-search-input\{[^}]*background:\s*(?!transparent)[^;}\s]+/);
+    expect(css).toMatch(/\.agy-model-search-input\{[^}]*pointer-events:\s*auto/);
+
+    const neon = menu.querySelector<HTMLButtonElement>('[data-model="neon"]')!;
+    neon.focus();
+    expect(f.document.activeElement).toBe(neon);
+    input.dispatchEvent(new f.dom.window.Event('pointerdown', { bubbles: true }));
+    expect(f.document.activeElement).toBe(input);
+
+    const bubbled: string[] = [];
+    const blockedEvents = [
+      'pointerdown',
+      'mousedown',
+      'mouseup',
+      'click',
+      'pointermove',
+      'pointerover',
+      'pointerenter',
+      'focusin',
+      'keyup',
+      'keypress',
+    ];
+    for (const type of blockedEvents) {
+      menu.addEventListener(type, () => bubbled.push(type));
+      input.dispatchEvent(new f.dom.window.Event(type, { bubbles: true }));
+    }
+    menu.addEventListener('keydown', () => bubbled.push('keydown'));
+    input.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'n', bubbles: true }));
+    expect(bubbled).toEqual([]);
+
+    input.value = 'neon';
+    input.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    expect(menu.querySelector<HTMLElement>('[data-model="claude"]')?.style.display).toBe('none');
+    expect(neon.style.display).not.toBe('none');
+
+    input.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(f.document.activeElement).toBe(neon);
+
+    input.focus();
+    bubbled.length = 0;
+    input.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(input.value).toBe('');
+    expect(menu.querySelector<HTMLElement>('[data-model="claude"]')?.style.display).toBe('');
+    expect(bubbled).toEqual([]);
+
+    input.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(bubbled).toEqual(['keydown']);
+  });
+  it('does not hide nested thinking-level submenu items when filtering models, including after MutationObserver ticks', async () => {
+    const f = await fixture();
+    const menu = f.document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-state', 'open');
+    menu.innerHTML =
+      '<div>Model</div>' +
+      '<button role="menuitem" data-model="neon">Gemini 4 Neon</button>' +
+      '<button role="menuitem" data-model="claude">Claude Sonnet</button>' +
+      '<button role="menuitem">View Usage</button>';
+    f.document.body.append(menu);
+    await vi.waitFor(() => expect(menu.querySelector('.agy-model-search-input')).toBeTruthy());
+
+    const input = menu.querySelector<HTMLInputElement>('.agy-model-search-input')!;
+    input.value = 'neon';
+    input.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+    expect(menu.querySelector<HTMLElement>('[data-model="claude"]')?.style.display).toBe('none');
+    expect(menu.querySelector<HTMLElement>('[data-model="neon"]')?.style.display).not.toBe('none');
+
+    const submenu = f.document.createElement('div');
+    submenu.setAttribute('role', 'menu');
+    submenu.setAttribute('data-radix-menu-sub-content', '');
+    submenu.setAttribute('data-state', 'open');
+    submenu.innerHTML =
+      '<button role="menuitemradio" data-level="low">Low</button>' +
+      '<button role="menuitemradio" data-level="medium">Medium</button>' +
+      '<button role="menuitemradio" data-level="high">High</button>' +
+      '<button role="menuitemradio" data-level="xhigh">Extra High</button>';
+    menu.append(submenu);
+
+    // Wait past the 150ms MutationObserver debounce so pickerSearch.update() runs.
+    await new Promise((done) => setTimeout(done, 260));
+    input.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
+
+    for (const level of ['low', 'medium', 'high', 'xhigh']) {
+      const item = submenu.querySelector<HTMLElement>(`[data-level="${level}"]`)!;
+      expect(item.style.display, `submenu item ${level} should remain visible`).not.toBe('none');
+    }
+    expect(submenu.querySelector('.agy-model-search-input')).toBeNull();
+    expect(menu.querySelector<HTMLElement>('[data-model="claude"]')?.style.display).toBe('none');
+    expect(menu.querySelector<HTMLElement>('[data-model="neon"]')?.style.display).not.toBe('none');
+  });
 });
