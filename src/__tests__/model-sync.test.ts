@@ -45,6 +45,9 @@ describe('AIStudio2API startup model sync', () => {
       'gemini-omni-1.2-flash',
       'gemini-2.5-flash-tts',
       'imagen-3-image-gen',
+      'gemini-nano-banana-3',
+      'gemini-nano-banana-2.1',
+      'veo-3',
       'gemini-live-2.5-flash',
       'gemini-transcribe-1',
       'lyria-realtime-exp',
@@ -54,6 +57,8 @@ describe('AIStudio2API startup model sync', () => {
     for (const id of excluded) {
       expect(isEligibleChatModel(id)).toBe(false);
     }
+    expect(isEligibleChatModel('custom-non-chat', { capabilities: { chat_model: false } })).toBe(false);
+    expect(isEligibleChatModel('custom-img-gen', { capabilities: { image_generation: true } })).toBe(false);
     expect(EXCLUDED_MODEL_PATTERNS.length).toBeGreaterThanOrEqual(10);
     expect(isEligibleChatModel('gemini-2.5-pro')).toBe(true);
     expect(isEligibleChatModel('gemini-3-flash-preview')).toBe(true);
@@ -184,6 +189,8 @@ describe('AIStudio2API startup model sync', () => {
     expect(synced).toHaveLength(2);
     const efforts = synced.map((m) => m.reasoningEffort).sort();
     expect(efforts).toEqual(['low', 'xhigh']);
+    const displays = synced.map((m) => String(m.displayName)).sort();
+    expect(displays).toEqual(['Gemini 3 Pro [Low] (Local)', 'Gemini 3 Pro [XHigh] (Local)']);
     for (const entry of synced) {
       expect(entry).not.toHaveProperty('timeout');
       expect(entry).not.toHaveProperty('idleTimeout');

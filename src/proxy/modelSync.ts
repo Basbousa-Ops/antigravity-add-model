@@ -24,6 +24,9 @@ export const EXCLUDED_MODEL_PATTERNS: readonly string[] = [
   'omni',
   'tts',
   'image',
+  'imagen',
+  'nano-banana',
+  'veo',
   'live',
   'transcribe',
   'lyria',
@@ -50,6 +53,12 @@ interface UpstreamModel {
   name?: string;
   display_name?: string;
   displayName?: string;
+  capabilities?: {
+    chat_model?: boolean;
+    thinking?: boolean;
+    thinking_level?: boolean;
+    image_generation?: boolean;
+  };
   thinking_levels?: unknown;
   supported_thinking_levels?: unknown;
   reasoning_efforts?: unknown;
@@ -86,10 +95,12 @@ function isEncryptedCiphertext(value: unknown): value is string {
   return typeof value === 'string' && /^(enc:|local-gcm:)/.test(value);
 }
 
-export function isEligibleChatModel(modelId: string): boolean {
+export function isEligibleChatModel(modelId: string, upstream?: UpstreamModel): boolean {
   if (!modelId || typeof modelId !== 'string') return false;
   const normalized = modelId.trim().toLowerCase();
   if (!normalized) return false;
+  if (upstream?.capabilities?.chat_model === false) return false;
+  if (upstream?.capabilities?.image_generation === true) return false;
   return !EXCLUDED_MODEL_PATTERNS.some((pattern) => normalized.includes(pattern));
 }
 
@@ -145,14 +156,16 @@ function extractDisplaySuffix(displayName: string | undefined): string {
 }
 
 function formatDisplayBase(model: UpstreamModel, modelId: string): string {
-  const raw = model.display_name || model.displayName;
-  if (typeof raw === 'string' && raw.trim()) return raw.trim();
-  return modelId
+  const raw = model.display_name || model.displayName || model.name;
+  if (typeof raw === 'string' && raw.trim() && !raw.trim().startsWith('models/')) return raw.trim();
+  const base = modelId
     .replace(/^models\//, '')
+    .replace(/-build$/i, '')
     .split(/[-_]+/)
     .filter(Boolean)
     .map((part) => (/^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
     .join(' ');
+  return /-build$/i.test(modelId) ? `${base} (Build)` : base;
 }
 
 function formatEffortLabel(effort: NonNullable<CustomModel['reasoningEffort']>): string {
@@ -257,7 +270,7 @@ function createGeneratedEntry(
   const name = effort ? `${group.groupPrefix}${slug}-${effort}` : `${group.groupPrefix}${slug}`;
   const displaySuffix = extractDisplaySuffix(template.displayName);
   const displayBase = formatDisplayBase(upstream, modelId);
-  const effortPart = effort ? ` (${formatEffortLabel(effort)})` : '';
+  const effortPart = effort ? ` [${formatEffortLabel(effort)}]` : '';
   const suffixPart = displaySuffix ? ` ${displaySuffix}` : '';
   const displayName = `${displayBase}${effortPart}${suffixPart}`;
 
@@ -433,7 +446,7 @@ export async function syncAiStudioModels(filePath: string, options: SyncOptions 
 
     for (const upstream of upstreamModels) {
       const modelId = typeof upstream?.id === 'string' ? upstream.id.trim() : '';
-      if (!isEligibleChatModel(modelId)) continue;
+      if (!isEligibleChatModel(modelId, upstream)) continue;
 
       const levels = extractThinkingLevels(upstream);
       const targets: Array<NonNullable<CustomModel['reasoningEffort']> | undefined> =
