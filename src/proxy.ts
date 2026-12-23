@@ -79,6 +79,7 @@ let server: http.Server | null = null;
 let proxyPort = 0;
 let startingProxy: Promise<number> | null = null;
 let stoppingProxy: Promise<void> | null = null;
+let syncAbortController: AbortController | null = null;
 let serviceDataDirectory: string | undefined;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1500;
 let shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
@@ -146,6 +147,7 @@ import { allocateModelIdentities, ModelIdentity } from './modelIdentity';
 
 // Custom request transport and model storage
 import { runCustomModelRequest, getProxyMetrics, stopCustomRequests } from './proxy/customRequest';
+import { syncAiStudioModelsOnStartup } from './proxy/modelSync';
 import { readModelConfig, writeJsonAtomic } from './modelStore';
 import { getRequiredProxyPort, listenProxy } from './proxy/listen';
 import { subagentRouting, SubagentRoutingError } from './proxy/subagentRouting';
@@ -190,13 +192,28 @@ function getCustomModelsPath(): string {
 
 function modelIdentities(models: CustomModel[], upstream?: unknown): Map<string, ModelIdentity> {
   try {
+    const filePath = getCustomModelsPath();
+    let savedRaw: ReturnType<typeof readModelConfig>;
+    try {
+      const stat = fs.statSync(filePath);
+      if (
+        customModelsCache &&
+        customModelsCache.filePath === filePath &&
+        customModelsCache.mtimeMs === stat.mtimeMs &&
+        customModelsCache.size === stat.size
+      ) {
+        savedRaw = customModelsCache.rawModels;
+      } else {
+        savedRaw = readModelConfig(filePath);
+      }
+    } catch {
+      savedRaw = readModelConfig(filePath);
+    }
     // Include disabled entries so toggling an effort variant cannot reassign another model's identity.
-    const saved = readModelConfig(getCustomModelsPath()).filter(
-      (model) => typeof model.name === 'string' && model.name,
-    );
+    const saved = savedRaw.filter((model) => typeof model.name === 'string' && model.name);
     const configured = [...new Map([...saved, ...models].map((model) => [model.name, model])).values()];
     return new Map(
-      allocateModelIdentities(path.dirname(getCustomModelsPath()), configured, upstream).map((identity) => [
+      allocateModelIdentities(path.dirname(filePath), configured, upstream).map((identity) => [
         identity.name,
         identity,
       ]),
@@ -330,6 +347,20 @@ function getAdvertisedModelCapabilities(model: CustomModel) {
 /** Configuration files whose leftover backup has already been looked at in this process. */
 const checkedConfigBackups = new Set<string>();
 
+interface CustomModelsCache {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  validModels: CustomModel[];
+  rawModels: ReturnType<typeof readModelConfig>;
+}
+
+let customModelsCache: CustomModelsCache | null = null;
+
+export function invalidateCustomModelsCache(): void {
+  customModelsCache = null;
+}
+
 // ─── Model Loading ────────────────────────────────────────────────────────
 
 export function loadCustomModels(): CustomModel[] {
@@ -382,7 +413,22 @@ export function loadCustomModels(): CustomModel[] {
   }
 
   try {
-    const models = readModelConfig(filePath) as CustomModel[];
+    let fileStat: fs.Stats | undefined;
+    try {
+      fileStat = fs.statSync(filePath);
+      if (
+        customModelsCache &&
+        customModelsCache.filePath === filePath &&
+        customModelsCache.mtimeMs === fileStat.mtimeMs &&
+        customModelsCache.size === fileStat.size
+      ) {
+        return [...customModelsCache.validModels];
+      }
+    } catch {
+      // Proceed to readModelConfig which handles missing/unreadable files.
+    }
+    const rawModels = readModelConfig(filePath);
+    const models = rawModels as CustomModel[];
 
     // Auto-migration check. The retired base64 form was saved with the encrypted flags set, so it is
     // looked for whatever those flags say.
@@ -491,7 +537,20 @@ export function loadCustomModels(): CustomModel[] {
       );
     }
 
-    return validModels;
+    try {
+      const finalStat = needsMigration ? fs.statSync(filePath) : fileStat ?? fs.statSync(filePath);
+      customModelsCache = {
+        filePath,
+        mtimeMs: finalStat.mtimeMs,
+        size: finalStat.size,
+        validModels,
+        rawModels,
+      };
+    } catch {
+      customModelsCache = null;
+    }
+
+    return [...validModels];
   } catch (e) {
     log.error('[Proxy] Failed to parse custom_models.json', e);
     return [];
@@ -1015,6 +1074,7 @@ function handleCustomModelRequest(
   body: GeminiRequestBody,
   isStream: boolean,
   cloudEnvelope = true,
+  allModels?: CustomModel[],
 ): void {
   if (res.destroyed || res.writableEnded || rejectDuringShutdown(res)) return;
   void runCustomModelRequest(
@@ -1022,7 +1082,7 @@ function handleCustomModelRequest(
     model,
     body as import('./proxy/requestOptions').GeminiBody,
     isStream,
-    loadCustomModels(),
+    allModels ?? loadCustomModels(),
     cloudEnvelope,
   );
 }
@@ -1561,7 +1621,14 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
               res,
             )
               .then(() => {
-                handleCustomModelRequest(res, matchedCustomModel, prepared.body as GeminiRequestBody, isStream);
+                handleCustomModelRequest(
+                  res,
+                  matchedCustomModel,
+                  prepared.body as GeminiRequestBody,
+                  isStream,
+                  true,
+                  customModels,
+                );
               })
               .catch((err) => {
                 log.error('[Proxy] Failed to resolve fileData:', err);
@@ -1649,6 +1716,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
                 prepared.body as GeminiRequestBody,
                 isStandardStream,
                 false,
+                customModels,
               );
             })
             .catch((err) => {
@@ -1727,6 +1795,12 @@ export async function startProxy(options: ProxyStartOptions = {}): Promise<numbe
     .then((port) => {
       proxyPort = port;
       log.info(`[Proxy] Server listening on http://127.0.0.1:${proxyPort}`);
+      syncAbortController?.abort();
+      syncAbortController = new AbortController();
+      void syncAiStudioModelsOnStartup(getCustomModelsPath(), {
+        signal: syncAbortController.signal,
+        onUpdated: invalidateCustomModelsCache,
+      });
       return proxyPort;
     })
     .catch((error) => {
@@ -1753,6 +1827,8 @@ export function stopProxy(): Promise<void> {
         // A failed start already cleared its server and cleanup interval.
       }
     }
+    syncAbortController?.abort();
+    syncAbortController = null;
     stopCleanupInterval();
     stopCustomRequests();
     cloudCodeRouting?.clear();

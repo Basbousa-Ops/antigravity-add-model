@@ -34,6 +34,14 @@ import { resolveConfiguredSubagentModel } from './subagentModels';
 import { isGoogleQuotaFailure } from './googlePoolFailover';
 import { reasoningReplayCache } from './reasoningReplay';
 
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 30_000 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 30_000 });
+const httpsInsecureAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 64,
+  keepAliveMsecs: 30_000,
+  rejectUnauthorized: false,
+});
 const circuits = new CircuitBreaker();
 const controllers = new Set<AbortController>();
 const counts = {
@@ -54,6 +62,9 @@ export function getProxyMetrics() {
 export function stopCustomRequests(): void {
   for (const controller of controllers) controller.abort();
   reasoningReplayCache.clear();
+  httpAgent.destroy();
+  httpsAgent.destroy();
+  httpsInsecureAgent.destroy();
 }
 
 class UpstreamError extends Error {
@@ -243,7 +254,6 @@ export async function runCustomModelRequest(
   res.once('close', onClose);
   let completed = false;
   let upstreamOutput = false;
-  const deadline = Date.now() + (primary.retryBudgetMs ?? Math.max(primary.timeout ?? 120_000, 120_000));
   let failure = new UpstreamError('No configured model is currently available.', 503);
   let effectiveModel = primary;
   const diagnostic = beginDiagnosticRequest({
@@ -271,10 +281,6 @@ export async function runCustomModelRequest(
     modelLoop: for (let modelIndex = 0; modelIndex < chain.length; modelIndex++) {
       const model = chain[modelIndex];
       if (signal.aborted) break;
-      if (Date.now() >= deadline) {
-        failure = new UpstreamError('Request retry budget exhausted.', 504, false);
-        break;
-      }
       // Include transport configuration so editing a broken endpoint does not retain its open circuit.
       const circuitKey = JSON.stringify([model.name, model.apiUrl, model.apiFormat || model.provider]);
       if (!circuits.acquire(circuitKey, model.circuitBreaker)) {
@@ -311,13 +317,10 @@ export async function runCustomModelRequest(
         };
         let request: http.ClientRequest | undefined;
         let accountLease: GoogleAccountLease | undefined;
-        let totalTimer: ReturnType<typeof setTimeout> | undefined;
         let headerLatencyMs: number | undefined;
         const abort = () => request?.destroy(new Error('Cancelled'));
         try {
           if (signal.aborted) break;
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) throw new UpstreamError('Request retry budget exhausted.', 504, false);
           effectiveModel = model;
           diagnostic.resetUsage();
           const format = resolveApiFormat(model.provider, model.apiFormat);
@@ -424,20 +427,15 @@ export async function runCustomModelRequest(
           }
           counts.upstreamAttempts += 1;
           const upstreamStartedAt = Date.now();
+          const agent =
+            url.protocol === 'https:' ? (model.allowUnauthorized ? httpsInsecureAgent : httpsAgent) : httpAgent;
           const upstream = await new Promise<http.IncomingMessage>((resolve, reject) => {
             request = (url.protocol === 'https:' ? https : http).request(
               url,
-              { method: 'POST', headers, rejectUnauthorized: !model.allowUnauthorized },
+              { method: 'POST', headers, agent },
               resolve,
             );
             request.once('error', reject);
-            request.setTimeout(model.idleTimeout ?? 30_000, () =>
-              request?.destroy(new UpstreamError('Upstream idle timeout.', 504)),
-            );
-            totalTimer = setTimeout(
-              () => request?.destroy(new UpstreamError('Upstream request timeout.', 504)),
-              Math.min(model.timeout ?? 120_000, remaining),
-            );
             signal.addEventListener('abort', abort, { once: true });
             request.end(JSON.stringify(payload));
           });
@@ -694,19 +692,17 @@ export async function runCustomModelRequest(
             counts.accountSwitches += 1;
             continue;
           }
-          if (failure.retryable && attempt < retries && Date.now() < deadline) {
+          if (failure.retryable && attempt < retries) {
             counts.retries += 1;
-            // Tear down the old attempt before waiting; timeout and error cannot each schedule a retry.
+            // Tear down the old attempt before waiting; only one retry owner schedules the next attempt.
             request?.destroy();
-            if (totalTimer) clearTimeout(totalTimer);
             signal.removeEventListener('abort', abort);
-            await delay(Math.min(failure.retryAfter || 500 * 2 ** attempt, Math.max(1, deadline - Date.now())), signal);
+            await delay(failure.retryAfter || 500 * 2 ** attempt, signal);
           } else {
             modelFailed = true;
             break;
           }
         } finally {
-          if (totalTimer) clearTimeout(totalTimer);
           signal.removeEventListener('abort', abort);
           request?.destroy();
           accountLease?.release();

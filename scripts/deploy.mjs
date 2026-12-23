@@ -56,6 +56,7 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/loopbackSecurity.js',
   'proxy/modelUtils.js',
   'proxy/modelCatalog.js',
+  'proxy/modelSync.js',
   'proxy/cloudCodeRouting.js',
   'proxy/translators/utils.js',
   'proxy/translators/images.js',

@@ -83,6 +83,7 @@ async function fixture(models: CustomModel[]) {
     './proxy/cloudCodeRouting': {},
     './modelIdentity': modelIdentity,
     './proxy/customRequest': customRequest,
+    './proxy/modelSync': { syncAiStudioModelsOnStartup: () => Promise.resolve() },
     './modelStore': modelStore,
     './schemaValidator': schemaValidator,
     './cryptoStore': { decryptModels: (value: unknown) => value, removePlaintextBackup: () => false },
@@ -101,6 +102,7 @@ async function fixture(models: CustomModel[]) {
     process,
     setTimeout,
     clearTimeout,
+    AbortController,
     require: (id: string) => {
       if (!Object.hasOwn(dependencies, id)) throw new Error(`Unexpected proxy dependency: ${id}`);
       return dependencies[id];

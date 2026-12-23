@@ -31,7 +31,9 @@ const dependencies: Record<string, unknown> = {
   './proxy/googlePoolFailover': googlePoolFailover,
     './proxy/nativeSubagentResponse': {},
   './proxy/customRequest': { stopCustomRequests: vi.fn() },
+  './proxy/modelSync': { syncAiStudioModelsOnStartup: () => Promise.resolve() },
   './proxy/subagentRouting': { subagentRouting: { clear: vi.fn() } },
+  electron: { app: { getPath: () => process.cwd() } },
   './modelStore': {},
   './cryptoStore': {},
   './proxy/loopbackSecurity': loopbackSecurity,
@@ -53,6 +55,7 @@ runInNewContext(compiled, {
   process,
   setTimeout,
   clearTimeout,
+  AbortController,
 });
 const { getProxyPort, startProxy, stopProxy } = exported;
 

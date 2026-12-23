@@ -42,6 +42,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.setLanguageServerPortResolver = setLanguageServerPortResolver;
+exports.invalidateCustomModelsCache = invalidateCustomModelsCache;
 exports.loadCustomModels = loadCustomModels;
 exports.startProxy = startProxy;
 exports.stopProxy = stopProxy;
@@ -56,6 +57,7 @@ let server = null;
 let proxyPort = 0;
 let startingProxy = null;
 let stoppingProxy = null;
+let syncAbortController = null;
 let serviceDataDirectory;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1500;
 let shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
@@ -89,6 +91,7 @@ const modelCatalog_1 = require("./proxy/modelCatalog");
 const modelIdentity_1 = require("./modelIdentity");
 // Custom request transport and model storage
 const customRequest_1 = require("./proxy/customRequest");
+const modelSync_1 = require("./proxy/modelSync");
 const modelStore_1 = require("./modelStore");
 const listen_1 = require("./proxy/listen");
 const subagentRouting_1 = require("./proxy/subagentRouting");
@@ -122,10 +125,27 @@ function getCustomModelsPath() {
 }
 function modelIdentities(models, upstream) {
     try {
+        const filePath = getCustomModelsPath();
+        let savedRaw;
+        try {
+            const stat = fs.statSync(filePath);
+            if (customModelsCache &&
+                customModelsCache.filePath === filePath &&
+                customModelsCache.mtimeMs === stat.mtimeMs &&
+                customModelsCache.size === stat.size) {
+                savedRaw = customModelsCache.rawModels;
+            }
+            else {
+                savedRaw = (0, modelStore_1.readModelConfig)(filePath);
+            }
+        }
+        catch {
+            savedRaw = (0, modelStore_1.readModelConfig)(filePath);
+        }
         // Include disabled entries so toggling an effort variant cannot reassign another model's identity.
-        const saved = (0, modelStore_1.readModelConfig)(getCustomModelsPath()).filter((model) => typeof model.name === 'string' && model.name);
+        const saved = savedRaw.filter((model) => typeof model.name === 'string' && model.name);
         const configured = [...new Map([...saved, ...models].map((model) => [model.name, model])).values()];
-        return new Map((0, modelIdentity_1.allocateModelIdentities)(path.dirname(getCustomModelsPath()), configured, upstream).map((identity) => [
+        return new Map((0, modelIdentity_1.allocateModelIdentities)(path.dirname(filePath), configured, upstream).map((identity) => [
             identity.name,
             identity,
         ]));
@@ -239,6 +259,10 @@ function getAdvertisedModelCapabilities(model) {
 }
 /** Configuration files whose leftover backup has already been looked at in this process. */
 const checkedConfigBackups = new Set();
+let customModelsCache = null;
+function invalidateCustomModelsCache() {
+    customModelsCache = null;
+}
 // ─── Model Loading ────────────────────────────────────────────────────────
 function loadCustomModels() {
     const filePath = getCustomModelsPath();
@@ -289,7 +313,21 @@ function loadCustomModels() {
         return cryptoStore.decryptModels(defaultModels.models);
     }
     try {
-        const models = (0, modelStore_1.readModelConfig)(filePath);
+        let fileStat;
+        try {
+            fileStat = fs.statSync(filePath);
+            if (customModelsCache &&
+                customModelsCache.filePath === filePath &&
+                customModelsCache.mtimeMs === fileStat.mtimeMs &&
+                customModelsCache.size === fileStat.size) {
+                return [...customModelsCache.validModels];
+            }
+        }
+        catch {
+            // Proceed to readModelConfig which handles missing/unreadable files.
+        }
+        const rawModels = (0, modelStore_1.readModelConfig)(filePath);
+        const models = rawModels;
         // Auto-migration check. The retired base64 form was saved with the encrypted flags set, so it is
         // looked for whatever those flags say.
         const unprotected = (value) => typeof value === 'string' && value && value !== 'none' && !/^(enc:|fallback:|local-gcm:)/.test(value);
@@ -389,7 +427,20 @@ function loadCustomModels() {
         if (validModels.length < decrypted.length) {
             electron_log_1.default.info(`[Proxy] Loaded ${validModels.length}/${decrypted.length} valid models (${decrypted.length - validModels.length} skipped)`);
         }
-        return validModels;
+        try {
+            const finalStat = needsMigration ? fs.statSync(filePath) : fileStat ?? fs.statSync(filePath);
+            customModelsCache = {
+                filePath,
+                mtimeMs: finalStat.mtimeMs,
+                size: finalStat.size,
+                validModels,
+                rawModels,
+            };
+        }
+        catch {
+            customModelsCache = null;
+        }
+        return [...validModels];
     }
     catch (e) {
         electron_log_1.default.error('[Proxy] Failed to parse custom_models.json', e);
@@ -852,10 +903,10 @@ function downloadFileBuffer(url, authHeader) {
     });
 }
 // ─── Custom Model Request Handler ─────────────────────────────────────────
-function handleCustomModelRequest(res, model, body, isStream, cloudEnvelope = true) {
+function handleCustomModelRequest(res, model, body, isStream, cloudEnvelope = true, allModels) {
     if (res.destroyed || res.writableEnded || rejectDuringShutdown(res))
         return;
-    void (0, customRequest_1.runCustomModelRequest)(res, model, body, isStream, loadCustomModels(), cloudEnvelope);
+    void (0, customRequest_1.runCustomModelRequest)(res, model, body, isStream, allModels ?? loadCustomModels(), cloudEnvelope);
 }
 function readVarint(buf, offset) {
     let result = 0;
@@ -1340,7 +1391,7 @@ function handleRequest(req, res) {
                         // Resolve fileData URIs then route to translator
                         resolveFileData(prepared.body, req.headers, res)
                             .then(() => {
-                            handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStream);
+                            handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStream, true, customModels);
                         })
                             .catch((err) => {
                             electron_log_1.default.error('[Proxy] Failed to resolve fileData:', err);
@@ -1407,7 +1458,7 @@ function handleRequest(req, res) {
                 if (matchedCustomModel) {
                     resolveFileData(prepared.body, req.headers, res)
                         .then(() => {
-                        handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStandardStream, false);
+                        handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStandardStream, false, customModels);
                     })
                         .catch((err) => {
                         electron_log_1.default.error('[Proxy] Failed to resolve fileData:', err);
@@ -1477,6 +1528,12 @@ async function startProxy(options = {}) {
         .then((port) => {
         proxyPort = port;
         electron_log_1.default.info(`[Proxy] Server listening on http://127.0.0.1:${proxyPort}`);
+        syncAbortController?.abort();
+        syncAbortController = new AbortController();
+        void (0, modelSync_1.syncAiStudioModelsOnStartup)(getCustomModelsPath(), {
+            signal: syncAbortController.signal,
+            onUpdated: invalidateCustomModelsCache,
+        });
         return proxyPort;
     })
         .catch((error) => {
@@ -1504,6 +1561,8 @@ function stopProxy() {
                 // A failed start already cleared its server and cleanup interval.
             }
         }
+        syncAbortController?.abort();
+        syncAbortController = null;
         (0, shared_1.stopCleanupInterval)();
         (0, customRequest_1.stopCustomRequests)();
         cloudCodeRouting?.clear();

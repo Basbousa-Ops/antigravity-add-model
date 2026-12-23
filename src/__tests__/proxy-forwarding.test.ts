@@ -112,6 +112,7 @@ async function fixture(
       },
     },
     './proxy/customRequest': customRequest,
+    './proxy/modelSync': { syncAiStudioModelsOnStartup: () => Promise.resolve() },
     './modelStore': { readModelConfig: () => models },
     './schemaValidator': { validateCustomModel: () => ({ valid: true }) },
     './cryptoStore': {
@@ -126,7 +127,11 @@ async function fixture(
     },
   };
   const module = {
-    exports: {} as { startProxy(options: ProxyStartOptions): Promise<number>; stopProxy(): Promise<void> },
+    exports: {} as {
+      startProxy(options: ProxyStartOptions): Promise<number>;
+      stopProxy(): Promise<void>;
+      invalidateCustomModelsCache(): void;
+    },
   };
   runInNewContext(compiled, {
     module,
@@ -145,6 +150,7 @@ async function fixture(
   proxies.push(module.exports);
   return {
     url: `http://127.0.0.1:${await module.exports.startProxy({ dataDirectory: directory, ideCloudCodeRouting, shutdownGraceMs })}`,
+    invalidateCustomModelsCache: () => module.exports.invalidateCustomModelsCache(),
     forwarded,
     log,
     stop: module.exports.stopProxy,
@@ -404,6 +410,7 @@ describe('IDE history that omits tool reasoning', () => {
       model,
       received,
       async send(contents: Content[], scope: Record<string, unknown>, expectStreamError = false) {
+        proxy.invalidateCustomModelsCache();
         const endpoint = `${proxy.url}/v1beta/${model.name}:${stream ? 'streamGenerateContent' : 'generateContent'}`;
         const response = await post(endpoint, JSON.stringify({ contents, ...scope }), false);
         expect(response.status).toBe(200);
@@ -1151,6 +1158,7 @@ describe('R2 & R5 proxy attachment resolution, translators, and stream handling'
       './proxy/nativeSubagentResponse': nativeSubagentResponse,
       './proxy/cloudCodeRouting': { CloudCodeRouting },
       './proxy/customRequest': customRequest,
+      './proxy/modelSync': { syncAiStudioModelsOnStartup: () => Promise.resolve() },
       './modelStore': { readModelConfig: () => [] },
       './schemaValidator': { validateCustomModel: () => ({ valid: true }) },
       './cryptoStore': {
@@ -1173,6 +1181,7 @@ describe('R2 & R5 proxy attachment resolution, translators, and stream handling'
       process,
       setTimeout,
       clearTimeout,
+      AbortController,
       require: (id: string) => deps[id],
     });
     proxies.push(module.exports);

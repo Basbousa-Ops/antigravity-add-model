@@ -117,6 +117,7 @@ async function fixture(options: ProxyStartOptions = {}, overrides: Record<string
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './proxy/customRequest': customRequest,
+    './proxy/modelSync': { syncAiStudioModelsOnStartup: () => Promise.resolve() },
     './modelStore': modelStore,
     './schemaValidator': schemaValidator,
     './cryptoStore': { decryptModels: (models: unknown) => models, removePlaintextBackup: () => false },
@@ -147,6 +148,7 @@ async function fixture(options: ProxyStartOptions = {}, overrides: Record<string
     process,
     setTimeout,
     clearTimeout,
+    AbortController,
     require: (name: string) => {
       if (!(name in dependencies)) throw new Error(`Unexpected dependency ${name}`);
       return dependencies[name];

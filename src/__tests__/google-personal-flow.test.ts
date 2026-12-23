@@ -19,7 +19,7 @@ import { runCustomModelRequest, stopCustomRequests } from '../proxy/customReques
 import { stopCleanupInterval } from '../proxy/shared';
 import type { CustomModel } from '../proxy';
 
-vi.mock('node:https', () => ({ request: vi.fn() }));
+vi.mock('node:https', async () => ({ request: vi.fn(), Agent: (await import('node:http')).Agent }));
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 const servers: http.Server[] = [];

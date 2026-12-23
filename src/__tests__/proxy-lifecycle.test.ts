@@ -84,7 +84,7 @@ function fixture(fixed = true) {
     https: {},
     fs: {},
     path,
-    electron: { app: { getAppPath: () => directory } },
+    electron: { app: { getAppPath: () => directory, getPath: () => directory } },
     'electron-log': { info: vi.fn(), error: vi.fn() },
     './proxy/shared': {
       startCleanupInterval,
@@ -103,6 +103,7 @@ function fixture(fixed = true) {
     './proxy/cloudCodeRouting': {},
     './modelIdentity': {},
     './proxy/customRequest': { stopCustomRequests: vi.fn(), getProxyMetrics: () => ({ requests: 0 }) },
+    './proxy/modelSync': { syncAiStudioModelsOnStartup: () => Promise.resolve() },
     './modelStore': {},
     './cryptoStore': {},
     // These are the production marker parser and listener, with only the socket mocked.
@@ -127,6 +128,7 @@ function fixture(fixed = true) {
     process,
     setTimeout,
     clearTimeout,
+    AbortController,
   });
   fixtures.push({ module: module.exports, directory, servers });
   return { ...module.exports, servers, createServer, startCleanupInterval, stopCleanupInterval };

@@ -58,6 +58,7 @@ export interface ProxyStartOptions {
 }
 /** Registered by the desktop with its own live language-server port getter. */
 export declare function setLanguageServerPortResolver(resolve: () => number | undefined): void;
+export declare function invalidateCustomModelsCache(): void;
 export declare function loadCustomModels(): CustomModel[];
 export declare function startProxy(options?: ProxyStartOptions): Promise<number>;
 export declare function stopProxy(): Promise<void>;

@@ -96,6 +96,7 @@ async function fixture(models: CustomModel[], fallback: string) {
     './proxy/googlePoolFailover': googlePoolFailover,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
     './proxy/customRequest': customRequest,
+    './proxy/modelSync': { syncAiStudioModelsOnStartup: () => Promise.resolve() },
     './modelStore': { readModelConfig: () => models.map((model) => ({ ...model })) },
     './schemaValidator': { validateCustomModel },
     './cryptoStore': { decryptModels: (values: CustomModel[]) => values, removePlaintextBackup: () => false },
@@ -116,6 +117,7 @@ async function fixture(models: CustomModel[], fallback: string) {
     process,
     setTimeout,
     clearTimeout,
+    AbortController,
     require: (id: string) => {
       if (!Object.hasOwn(dependencies, id)) throw new Error(`Unexpected proxy dependency: ${id}`);
       return dependencies[id];

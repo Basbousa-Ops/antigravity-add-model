@@ -1020,13 +1020,17 @@ describe('real upstream HTTP routing', () => {
     expect(primaryCalls).toBe(1);
   });
 
-  it('handles idle timeout and socket error through a single retry owner', async () => {
+  it('handles socket error / connection reset through a single retry owner', async () => {
     let attempts = 0;
     const upstream = await serve((_req, res) => {
       attempts++;
-      if (attempts > 1) success(res);
+      if (attempts === 1) {
+        res.destroy();
+        return;
+      }
+      success(res);
     });
-    const url = await proxy([model(upstream, { idleTimeout: 25, timeout: 100, maxRetries: 1 })]);
+    const url = await proxy([model(upstream, { maxRetries: 1 })]);
     expect((await fetch(url)).status).toBe(200);
     expect(attempts).toBe(2);
   });
@@ -1683,5 +1687,55 @@ describe('provider and configuration contracts', () => {
     expect(parseRetryAfter('2')).toBe(2000);
     expect(parseRetryAfter(new Date(5000).toUTCString(), 1000)).toBe(4000);
     expect(parseRetryAfter('999999')).toBe(30000);
+  });
+
+  it('completes delayed thinking and slow-streaming upstream responses without timing out', async () => {
+    const upstream = await serve((_req, res) => {
+      // Simulate long thinking delay before first byte, then slow SSE chunks
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        sse(res, { choices: [{ delta: { reasoning_content: 'thinking...' } }] });
+        setTimeout(() => {
+          sse(res, { choices: [{ delta: { content: 'Hello ' } }] });
+          setTimeout(() => {
+            sse(res, { choices: [{ delta: { content: 'world' }, finish_reason: 'stop' }] });
+            sse(res, '[DONE]');
+            res.end();
+          }, 60);
+        }, 60);
+      }, 140);
+    });
+    // Even if legacy timeout/idleTimeout fields are present, no request/idle/total timers are enforced
+    const url = await proxy([model(upstream, { idleTimeout: 20, timeout: 50, maxRetries: 0 })], true);
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).toContain('Hello ');
+    expect(text).toContain('world');
+  });
+
+  it('reuses persistent keep-alive HTTP connections across sequential requests', async () => {
+    let connectionCount = 0;
+    const connectionHeaders: (string | undefined)[] = [];
+    const server = http.createServer((req, res) => {
+      connectionHeaders.push(req.headers.connection);
+      success(res, 'reused');
+    });
+    server.on('connection', () => {
+      connectionCount++;
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const upstream = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const url = await proxy([model(upstream)]);
+
+    for (let i = 0; i < 5; i++) {
+      const response = await fetch(url);
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+
+    expect(connectionCount).toBe(1);
+    expect(connectionHeaders.every((h) => h?.toLowerCase() !== 'close')).toBe(true);
   });
 });

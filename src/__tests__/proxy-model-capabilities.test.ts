@@ -105,6 +105,7 @@ function requestModels(
         allocateModelIdentities(identityDirectory, models, upstream),
     },
     './proxy/customRequest': { runCustomModelRequest },
+    './proxy/modelSync': { syncAiStudioModelsOnStartup: () => Promise.resolve() },
     './modelStore': { readModelConfig: () => models },
     './cryptoStore': { decryptModels: (value: unknown) => value, removePlaintextBackup: () => false },
     './schemaValidator': { validateCustomModel },
