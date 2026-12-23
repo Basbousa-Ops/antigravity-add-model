@@ -1,0 +1,100 @@
+/** Transport-independent addon actions shared by Electron IPC and the local IDE manager. */
+import type { createModelManager } from './modelManagement';
+import { getDiagnostics, clearDiagnostics, getRecentModelNames } from './diagnostics';
+import * as path from 'node:path';
+import { allocateModelIdentities } from './modelIdentity';
+import { catalogGrouping, customGroupKey, parseEffortTag } from './proxy/modelCatalog';
+import { nativeCatalogCapabilities, nativeModelExperiments, type CustomModelConfig } from './proxy/modelUtils';
+import { getContextInformation } from './chatContext';
+
+export function createModelActions(
+  manager: ReturnType<typeof createModelManager>,
+): Record<string, (...args: unknown[]) => unknown> {
+  return {
+    'storage:get-custom-models': () => {
+      const models = manager.store.list();
+      // The proxy and both management transports share the same persistent
+      // native identity registry. Do not regenerate enum IDs in the renderer.
+      let identities: ReturnType<typeof allocateModelIdentities> = [];
+      let identityError: string | undefined;
+      try {
+        identities = allocateModelIdentities(path.dirname(manager.store.filename), models);
+      } catch (error) {
+        // Listing/editing saved providers remains possible when the identity
+        // registry is unavailable; native injection must fail closed.
+        identityError =
+          (error instanceof Error ? error.message.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 512) : '') ||
+          'Native model identity metadata is unavailable. Retry after resolving the local metadata error.';
+      }
+      const byName = new Map(identities.map((identity) => [identity.name, identity]));
+      const emittedModels = models.filter((model) => model.enabled !== false && !!byName.get(model.name)?.placeholderId);
+      const grouping = catalogGrouping(emittedModels);
+      const recent = getRecentModelNames();
+      const rank = (name: string) => {
+        const index = recent.indexOf(name);
+        return index < 0 ? recent.length : index;
+      };
+      return models
+        .map((model) => {
+          const identity = byName.get(model.name);
+          const capabilities = nativeCatalogCapabilities(model as CustomModelConfig);
+          const groupedSlug = grouping.slugsByName.get(model.name);
+          const parsedTag = groupedSlug ? parseEffortTag(model.displayName) : null;
+          const groupKey = parsedTag ? customGroupKey(parsedTag.baseLabel) : undefined;
+          return {
+            ...model,
+            nativeCatalogId: identity?.catalogId,
+            nativeModelId: identity?.placeholderId,
+            nativePickerAvailable: !!identity?.placeholderId,
+            nativeContextWindow: capabilities.maxTokens,
+            nativeMaxOutputTokens: capabilities.maxOutputTokens,
+            nativeModelExperiments: nativeModelExperiments(model as CustomModelConfig),
+            ...(groupedSlug && parsedTag && groupKey
+              ? {
+                  nativeGroupedCatalogId: groupedSlug,
+                  nativeGroupKey: groupKey,
+                  nativeGroupDisplayName: parsedTag.baseLabel,
+                  nativeThinkingSuffix: parsedTag.suffix,
+                  nativeThinkingDisplayName: parsedTag.displayName,
+                }
+              : {}),
+            nativePickerError: identity?.placeholderId
+              ? undefined
+              : identityError ||
+                'Native model picker capacity reached; direct API alias remains available. 651 supported slots include native reservations and retained deleted models.',
+          };
+        })
+        .sort((a, b) => rank(a.name) - rank(b.name));
+    },
+    'storage:save-custom-model': manager.saveModel,
+    'storage:delete-custom-model': (name: string) => {
+      manager.store.delete(name);
+      return { success: true };
+    },
+    'storage:test-model-connection': manager.testModel,
+    'storage:test-model-generation': manager.testGeneration,
+    'storage:create-effort-variants': manager.createEffortVariants,
+    'storage:get-provider-presets': manager.presets,
+    'storage:discover-models': manager.discoverModels,
+    'storage:discover-local': manager.discoverLocal,
+    'storage:export-custom-models': () => manager.store.export(),
+    'storage:import-custom-models': (payload) => ({ success: true, count: manager.store.import(payload) }),
+    'storage:get-gateway': manager.getGateway,
+    'storage:save-gateway': manager.saveGateway,
+    'storage:test-gateway': manager.testGateway,
+    'storage:import-gateway-models': manager.importGatewayModels,
+    'storage:open-gateway-dashboard': manager.openDashboard,
+    'storage:google-login': manager.googleLogin,
+    'storage:google-login-cancel': manager.googleLoginCancel,
+    'storage:google-test-account': manager.googleTestAccount,
+    'storage:google-account-prepare': manager.googlePrepareAccount,
+    'storage:google-pool-status': manager.googlePoolStatus,
+    'storage:google-link-account': manager.googleLinkAccount,
+    'storage:google-select-account': manager.googleSelectAccount,
+    'storage:google-remove-account': manager.googleRemoveAccount,
+    'storage:get-diagnostics': getDiagnostics,
+    'storage:clear-diagnostics': clearDiagnostics,
+    'storage:get-chat-context-usage': (payload?: unknown) =>
+      getContextInformation(payload, path.dirname(manager.store.filename), manager.store.list()),
+  };
+}
