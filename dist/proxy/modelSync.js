@@ -17,6 +17,9 @@ exports.EXCLUDED_MODEL_PATTERNS = [
     'omni',
     'tts',
     'image',
+    'imagen',
+    'nano-banana',
+    'veo',
     'live',
     'transcribe',
     'lyria',
@@ -38,11 +41,15 @@ const VALID_THINKING_LEVELS = {
 function isEncryptedCiphertext(value) {
     return typeof value === 'string' && /^(enc:|local-gcm:)/.test(value);
 }
-function isEligibleChatModel(modelId) {
+function isEligibleChatModel(modelId, upstream) {
     if (!modelId || typeof modelId !== 'string')
         return false;
     const normalized = modelId.trim().toLowerCase();
     if (!normalized)
+        return false;
+    if (upstream?.capabilities?.chat_model === false)
+        return false;
+    if (upstream?.capabilities?.image_generation === true)
         return false;
     return !exports.EXCLUDED_MODEL_PATTERNS.some((pattern) => normalized.includes(pattern));
 }
@@ -100,15 +107,17 @@ function extractDisplaySuffix(displayName) {
     return match[1];
 }
 function formatDisplayBase(model, modelId) {
-    const raw = model.display_name || model.displayName;
-    if (typeof raw === 'string' && raw.trim())
+    const raw = model.display_name || model.displayName || model.name;
+    if (typeof raw === 'string' && raw.trim() && !raw.trim().startsWith('models/'))
         return raw.trim();
-    return modelId
+    const base = modelId
         .replace(/^models\//, '')
+        .replace(/-build$/i, '')
         .split(/[-_]+/)
         .filter(Boolean)
         .map((part) => (/^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
         .join(' ');
+    return /-build$/i.test(modelId) ? `${base} (Build)` : base;
 }
 function formatEffortLabel(effort) {
     if (effort === 'xhigh')
@@ -198,7 +207,7 @@ function createGeneratedEntry(group, template, upstream, modelId, effort) {
     const name = effort ? `${group.groupPrefix}${slug}-${effort}` : `${group.groupPrefix}${slug}`;
     const displaySuffix = extractDisplaySuffix(template.displayName);
     const displayBase = formatDisplayBase(upstream, modelId);
-    const effortPart = effort ? ` (${formatEffortLabel(effort)})` : '';
+    const effortPart = effort ? ` [${formatEffortLabel(effort)}]` : '';
     const suffixPart = displaySuffix ? ` ${displaySuffix}` : '';
     const displayName = `${displayBase}${effortPart}${suffixPart}`;
     const contextWindow = upstream.context_window ??
@@ -360,7 +369,7 @@ async function syncAiStudioModels(filePath, options = {}) {
         const desiredNames = new Set();
         for (const upstream of upstreamModels) {
             const modelId = typeof upstream?.id === 'string' ? upstream.id.trim() : '';
-            if (!isEligibleChatModel(modelId))
+            if (!isEligibleChatModel(modelId, upstream))
                 continue;
             const levels = extractThinkingLevels(upstream);
             const targets = levels.length > 0 ? levels : [undefined];
